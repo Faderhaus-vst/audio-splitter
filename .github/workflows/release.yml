@@ -1,0 +1,63 @@
+name: Release
+
+# Wird ausgelöst, wenn ein Tag wie "v1.0.1" gepusht wird (macht release.ps1 automatisch).
+# Manuell nachholen, falls ein Tag-Push keinen Lauf ausgelöst hat: gh workflow run Release -f tag=v1.0.0
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Vorhandenes Tag, für das das Release gebaut werden soll (z.B. v1.0.0)'
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          submodules: recursive
+
+      - name: Tag und VERSION-Datei vergleichen
+        shell: pwsh
+        run: |
+          $v = (Get-Content VERSION -TotalCount 1).Trim()
+          if ("v$v" -ne $env:RELEASE_TAG) { throw "Tag $env:RELEASE_TAG passt nicht zu VERSION ($v)" }
+
+      - name: CMake konfigurieren
+        run: cmake -S . -B build -A x64
+
+      - name: Bauen
+        run: cmake --build build --config Release --parallel
+
+      - name: Designsystem testen (WCAG-Kontraste, Schriftskala)
+        run: build/DesignSystemTest_artefacts/Release/DesignSystemTest.exe
+
+      - name: Taktausgleich testen (3 simulierte Stunden je Szenario)
+        run: build/DriftTest_artefacts/Release/DriftTest.exe 3
+
+      - name: Übersetzungen prüfen (keine fehlende Übersetzung)
+        run: build/AudioSplitterI18nTest_artefacts/Release/AudioSplitterI18nTest.exe
+
+      - name: Oberflächen-Logik prüfen (Gerätenamen kürzen, Sync-Abstand)
+        run: build/AudioSplitterUiLogicTest_artefacts/Release/AudioSplitterUiLogicTest.exe
+
+      - name: Release veröffentlichen
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Copy-Item "build/AudioSplitter_artefacts/Release/Audio Splitter.exe" AudioSplitter.exe
+          git fetch --force origin "refs/tags/$($env:RELEASE_TAG):refs/tags/$($env:RELEASE_TAG)"
+          $notes = (git tag -l --format='%(contents)' $env:RELEASE_TAG) -join "`n"
+          if ([string]::IsNullOrWhiteSpace($notes)) { $notes = "Audio Splitter $($env:RELEASE_TAG)" }
+          Set-Content -Path notes.md -Value $notes -Encoding utf8
+          gh release create $env:RELEASE_TAG AudioSplitter.exe --title "Audio Splitter $($env:RELEASE_TAG)" --notes-file notes.md
